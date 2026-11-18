@@ -25,6 +25,9 @@ from src.logger import log_admin_action
 
 logger = structlog.get_logger("agentic_loop")
 
+# Max chars of a tool result fed back into the model context
+MAX_TOOL_RESULT_CHARS = 1500
+
 def _repair_tool_arguments(raw_args: Any) -> dict[str, Any]:
     """
     Small/local fallback models occasionally emit tool-call arguments with
@@ -158,7 +161,10 @@ async def execute_agentic_request(
                     "type": "function",
                     "function": {
                         "name": tc.function.name,
-                        "arguments": tc.function.arguments,
+                        # Re-serialize the repaired args: providers (Cloudflare, Gemini)
+                        # 400 on the NEXT request if the history holds the model's raw,
+                        # malformed arguments string.
+                        "arguments": json.dumps(_repair_tool_arguments(tc.function.arguments)),
                     },
                 }
                 for tc in assistant_msg.tool_calls
@@ -221,8 +227,11 @@ async def execute_agentic_request(
                     success=success
                 )
 
-                # Feed the tool execution result back to the AI (no truncation on any tool)
+                # Feed the result back to the AI, capped: it is re-sent on every turn
+                # of the loop, so big list_* outputs burn the TPM budget fast.
                 res_str = str(tool_result)
+                if len(res_str) > MAX_TOOL_RESULT_CHARS:
+                    res_str = res_str[:MAX_TOOL_RESULT_CHARS] + f"... [truncated, {len(res_str)} chars total]"
 
                 messages.append({
                     "role": "tool",

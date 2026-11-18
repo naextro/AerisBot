@@ -44,16 +44,35 @@ def get_all_tool_schemas() -> list[dict[str, Any]]:
 # categories via channel_type="category", so no separate category config exists)
 _CHANNEL_TOOL_NAMES = {schema["function"]["name"] for schema, _ in CHANNEL_TOOLS_CONFIG}
 
+# Keyword routing: (substrings that trigger the group, the group's tool config).
+# Matching groups are UNIONED, so "make a channel and give @mods access" exposes
+# both channel and role tools. No match -> all tools (safe fallback).
+_ROUTES: list[tuple[tuple[str, ...], list]] = [
+    (("channel", "categor", "voice", "permission", "read-only", "readonly",
+      "private", "topic", "lock"), CHANNEL_TOOLS_CONFIG),
+    (("role",), ROLE_TOOLS_CONFIG),
+    (("ban", "kick", "timeout", "time out", "mute", "nick", "warn"), MODERATION_TOOLS_CONFIG),
+    (("message", "purge", "clear", "pin", "announce", "send", "post", "say "), MESSAGE_TOOLS_CONFIG),
+    (("server", "guild"), SERVER_TOOLS_CONFIG),
+    (("invite", "member"), MISC_TOOLS_CONFIG),
+    (("status", "presence", "activity", "playing", "watching", "listening"), PRESENCE_TOOLS_CONFIG),
+    (("word", "badword", "filter", "swear", "blacklist"), WORDLIST_TOOLS_CONFIG),
+]
+
 def get_tool_schemas_for_prompt(user_prompt: str) -> list[dict[str, Any]]:
     """
-    Keyword-routes which tool schemas get sent to the LLM.
-    If the user's message mentions "channel" (case-insensitive), only expose
-    channel/category management tools — keeps the tool list small for the
-    weaker fallback models instead of always sending all ~29 tools.
+    Keyword-routes which tool schemas get sent to the LLM. All 29 tools cost
+    ~3.4k tokens per request (re-sent every loop turn), so only the groups whose
+    keywords appear in the message are exposed. Falls back to every tool when
+    nothing matches.
     """
-    if "channel" in user_prompt.lower():
-        return [schema for schema, _ in CHANNEL_TOOLS_CONFIG]
-    return get_all_tool_schemas()
+    text = user_prompt.lower()
+    selected: dict[str, dict[str, Any]] = {}
+    for keywords, group in _ROUTES:
+        if any(k in text for k in keywords):
+            for schema, _ in group:
+                selected[schema["function"]["name"]] = schema
+    return list(selected.values()) or get_all_tool_schemas()
 
 def get_tool_handler(tool_name: str) -> Callable | None:
     """Return the executable async function for the specified tool name."""

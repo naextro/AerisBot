@@ -37,7 +37,7 @@ logger = structlog.get_logger("ai_client")
 
 def estimate_payload_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> int:
     """
-    Fast, conservative token estimation (~3.5 chars per token)
+    Fast, conservative token estimation (~4 chars per token)
     covering messages history, system prompts, and tool JSON schemas.
     """
     total_chars = 0
@@ -51,8 +51,9 @@ def estimate_payload_tokens(messages: list[dict[str, Any]], tools: list[dict[str
         import json
         total_chars += len(json.dumps(tools))
 
-    # ~3.5 chars per token + reserve 500 tokens for output/safety
-    return int(total_chars / 3.5) + 500
+    # Calibrated from real logs: ~4.2 chars/token on Gemma (est 4108 vs actual 3406
+    # at 3.5). Use 4.0 to stay slightly conservative, plus a reserve for output.
+    return int(total_chars / 4.0) + 300
 
 class AsyncRateLimiter:
     """
@@ -272,12 +273,12 @@ async def request_ai_decision(messages: list[dict[str, Any]], tools: list[dict[s
             if label in ("gemma_a6b", "gemma_31b"):
                 # Both of these hit the Gemini API, so both count against the
                 # Gemini RPM/TPM budget
-                estimated_tokens = estimate_payload_tokens(messages, tools)
+                estimated_tokens = estimate_payload_tokens(full_messages, tools)
                 await rate_limiter.acquire(estimated_tokens=estimated_tokens)
 
             client = client_factory()
 
-            estimated_tokens = estimate_payload_tokens(messages, tools)
+            estimated_tokens = estimate_payload_tokens(full_messages, tools)
             logger.info(
                 "llm_request_sent",
                 backend=label,
