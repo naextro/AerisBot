@@ -190,6 +190,8 @@ def get_openai_client() -> AsyncOpenAI:
     return AsyncOpenAI(
         api_key=config.gemini_api_key or "placeholder_key",
         base_url=config.ai_base_url,
+        timeout=config.ai_request_timeout,
+        max_retries=0,  # the fallback chain is the retry mechanism
     )
 
 def get_cloudflare_client() -> AsyncOpenAI:
@@ -201,6 +203,8 @@ def get_cloudflare_client() -> AsyncOpenAI:
     return AsyncOpenAI(
         api_key=config.cloudflare_api_token or "placeholder_key",
         base_url=config.cloudflare_base_url,
+        timeout=config.ai_request_timeout,
+        max_retries=0,  # the fallback chain is the retry mechanism
     )
 
 def get_openrouter_client() -> AsyncOpenAI:
@@ -208,6 +212,8 @@ def get_openrouter_client() -> AsyncOpenAI:
     return AsyncOpenAI(
         api_key=config.openrouter_api_key or "placeholder_key",
         base_url=config.openrouter_base_url,
+        timeout=config.ai_request_timeout,
+        max_retries=0,  # the fallback chain is the retry mechanism
     )
 
 def get_groq_client() -> AsyncOpenAI:
@@ -215,6 +221,8 @@ def get_groq_client() -> AsyncOpenAI:
     return AsyncOpenAI(
         api_key=config.groq_api_key or "placeholder_key",
         base_url=config.groq_base_url,
+        timeout=config.ai_request_timeout,
+        max_retries=0,  # the fallback chain is the retry mechanism
     )
 
 # Default (label -> (default_model, client_factory)). Order here doesn't matter —

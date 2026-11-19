@@ -46,6 +46,10 @@ class Config:
     groq_ai_model: str = field(default_factory=lambda: os.getenv("GROQ_AI_MODEL", "openai/gpt-oss-120b"))
     groq_base_url: str = field(default_factory=lambda: os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"))
 
+    # Per-request timeout (seconds) for every LLM provider. Without it the OpenAI
+    # client waits up to 10 minutes on a stalled provider and the bot looks frozen.
+    ai_request_timeout: float = field(default_factory=lambda: float(os.getenv("AI_REQUEST_TIMEOUT", "30")))
+
     # Permissions and safety
     allowed_role_ids: list[int] = field(default_factory=list)
     log_channel_id: int | None = None
