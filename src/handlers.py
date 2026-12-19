@@ -5,7 +5,7 @@
 Agentic Execution Loop
 ======================
 Handles incoming natural language commands from Discord users, coordinates
-with the AI model (Gemma 4 31B), checks authorization, triggers interactive
+with the AI model (Gemini 3.1 Flash Lite by default), checks authorization, triggers interactive
 confirmation buttons if needed, executes the corresponding tools, and loops
 until the AI completes the task.
 """
@@ -69,6 +69,20 @@ def _repair_tool_arguments(raw_args: Any) -> dict[str, Any]:
 
     logger.warning("tool_args_json_repair_failed", raw_args=raw_args)
     return {}
+
+def _tool_call_extra_content(tool_call: Any) -> dict[str, Any] | None:
+    """
+    Gemini 3.x attaches a `thought_signature` to tool calls, delivered as
+    tool_calls[i].extra_content.google.thought_signature in the OpenAI-compatible
+    response. It MUST be echoed back unchanged on the next request or Gemini 400s.
+    The openai SDK keeps unknown fields as pydantic extras, so read it defensively.
+    """
+    extra = getattr(tool_call, "extra_content", None)
+    if extra is None:
+        extra = (getattr(tool_call, "model_extra", None) or {}).get("extra_content")
+    if hasattr(extra, "model_dump"):
+        extra = extra.model_dump()
+    return extra if isinstance(extra, dict) and extra else None
 
 async def build_conversation_context(channel: discord.TextChannel, bot_user: discord.ClientUser) -> list[dict[str, Any]]:
     """Fetches recent channel messages to provide conversational history."""
@@ -155,8 +169,9 @@ async def execute_agentic_request(
         tool_calls = getattr(assistant_msg, "tool_calls", None)
         if tool_calls:
             # Cleanly format assistant tool_calls message (exclude None fields that trigger Gemini 400 'Value is not a struct: null')
-            formatted_tool_calls = [
-                {
+            formatted_tool_calls = []
+            for tc in assistant_msg.tool_calls:
+                formatted_tc = {
                     "id": tc.id,
                     "type": "function",
                     "function": {
@@ -167,8 +182,12 @@ async def execute_agentic_request(
                         "arguments": json.dumps(_repair_tool_arguments(tc.function.arguments)),
                     },
                 }
-                for tc in assistant_msg.tool_calls
-            ]
+                # Keep Gemini 3's thought_signature so it can be echoed back next turn.
+                # ai_client strips it again for providers that don't know the field.
+                extra_content = _tool_call_extra_content(tc)
+                if extra_content:
+                    formatted_tc["extra_content"] = extra_content
+                formatted_tool_calls.append(formatted_tc)
             clean_assistant_entry = {
                 "role": "assistant",
                 "tool_calls": formatted_tool_calls,

@@ -1,6 +1,6 @@
 # Discord AI Server Admin Bot
 
-An autonomous Discord AI server administrator powered by **Gemma 4 31B** (via Google Gemini's OpenAI-compatible endpoint) and **discord.py 2.x**.
+An autonomous Discord AI server administrator powered by **Gemini 3.1 Flash-Lite** (via the Gemini API's OpenAI-compatible endpoint, with Gemma/Cloudflare/OpenRouter/Groq fallbacks) and **discord.py 2.x**.
 
 Users with administrator privileges can converse in natural language (via `/admin <prompt>` or `@bot <prompt>`), and the bot dynamically selects and executes server admin tools autonomously.
 
@@ -31,7 +31,7 @@ discord-ai-bot/
 ├── README.md
 ├── src/
 │   ├── config.py          # Central configuration
-│   ├── ai_client.py       # [EDIT THIS] Gemini / Gemma 4 31B API calling file
+│   ├── ai_client.py       # [EDIT THIS] Gemini 3.1 Flash-Lite (+ fallbacks) API calling file
 │   ├── guardrails.py      # Authorization & interactive confirmation views
 │   ├── logger.py          # Structlog & Discord audit channel logger
 │   ├── handlers.py        # Agentic loop (Message -> AI -> Tool -> AI -> Reply)
@@ -66,7 +66,10 @@ Edit `.env`:
 DISCORD_BOT_TOKEN=your_discord_bot_token_here
 GEMINI_API_KEY=your_google_gemini_api_key_here
 
-# Pre-configured to Gemma 4 31B:
+# Primary model (Gemini 3.1 Flash-Lite):
+AI_MODEL_GEMINI=gemini-3.1-flash-lite
+
+# Fallback model:
 AI_MODEL=gemma-4-31b-it
 AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 ```

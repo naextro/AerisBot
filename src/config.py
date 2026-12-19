@@ -13,6 +13,9 @@ class Config:
 
     # Gemini OpenAI-compatible settings
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
+    # Primary model: Gemini 3.1 Flash-Lite (GA model id: gemini-3.1-flash-lite),
+    # same API key + OpenAI-compatible endpoint as the Gemma tiers below.
+    ai_model_gemini: str = field(default_factory=lambda: os.getenv("AI_MODEL_GEMINI", "gemini-3.5-flash-lite"))
     ai_model: str = field(default_factory=lambda: os.getenv("AI_MODEL", "gemma-4-31b-it"))
     ai_base_url: str = field(default_factory=lambda: os.getenv("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"))
     ai_temperature: float = field(default_factory=lambda: float(os.getenv("AI_TEMPERATURE", "0.2")))

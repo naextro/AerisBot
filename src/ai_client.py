@@ -4,18 +4,23 @@ AI Client Module
 This dedicated file handles all interactions with the LLM, with an automatic
 fallback chain so a single provider hiccup doesn't take the bot down:
 
-  1. primary_cloudflare -> config.cloudflare_ai_model (default
+  1. gemini_flash_lite  -> config.ai_model_gemini (default gemini-3.1-flash-lite)
+                           via Gemini's OpenAI-compatible endpoint. PRIMARY.
+  2. primary_cloudflare -> config.cloudflare_ai_model (default
                            @cf/google/gemma-4-26b-a4b-it) via Cloudflare Workers AI's
                            OpenAI-compatible endpoint
-  2. gemma_a6b          -> config.ai_model_a6b (default gemma-4-26b-a4b-it) via
+  3. gemma_a6b          -> config.ai_model_a6b (default gemma-4-26b-a4b-it) via
                            Gemini's OpenAI-compatible endpoint
-  3. gemma_31b          -> config.ai_model (default gemma-4-31b-it) via Gemini's
+  4. gemma_31b          -> config.ai_model (default gemma-4-31b-it) via Gemini's
                            OpenAI-compatible endpoint
-  4. backup_openrouter  -> config.openrouter_ai_model (default openrouter/free)
+  5. backup_openrouter  -> config.openrouter_ai_model (default openrouter/free)
                            via OpenRouter's OpenAI-compatible endpoint
-  5. backup_groq        -> config.groq_ai_model (default openai/gpt-oss-120b)
+  6. backup_groq        -> config.groq_ai_model (default openai/gpt-oss-120b)
                            via Groq's OpenAI-compatible endpoint. Kept last since
                            this account has less API credit on Groq.
+
+Gemini 3.x models REQUIRE the `thought_signature` they return on tool calls to be
+sent back on the next request (400 otherwise). See _prepare_messages_for_model().
 
 Admins can override the chain at runtime via the /ai-set-provider and
 /ai-set-model slash commands (see main.py) — no restart needed. Runtime
@@ -26,6 +31,7 @@ without touching any Discord or Tool logic!
 """
 
 import asyncio
+import copy
 import time
 from collections import deque
 from typing import Any
@@ -125,10 +131,11 @@ rate_limiter = AsyncRateLimiter(
 )
 
 # Default fallback order (labels must match _PROVIDER_DEFAULTS keys below)
-DEFAULT_CHAIN_ORDER = ["primary_cloudflare", "gemma_a6b", "gemma_31b", "backup_openrouter", "backup_groq"]
+DEFAULT_CHAIN_ORDER = ["gemini_flash_lite", "primary_cloudflare", "gemma_a6b", "gemma_31b", "backup_openrouter", "backup_groq"]
 
 # Human-friendly display names, used in /ai-set-provider, /ai-set-model choices, and logs
 PROVIDER_DISPLAY_NAMES = {
+    "gemini_flash_lite": "Gemini 3.1 Flash Lite",
     "primary_cloudflare": "Cloudflare",
     "gemma_a6b": "Gemma 4 A6B",
     "gemma_31b": "Gemma 4 31B",
@@ -162,7 +169,7 @@ class _RuntimeState:
 
 runtime_state = _RuntimeState()
 
-# System prompt giving explicit role instructions to Gemma 4 31B
+# System prompt giving explicit role instructions to the LLM
 SYSTEM_PROMPT = """You are an expert AI Discord Server Administrator with full administrative access.
 Your role is to understand user requests and autonomously manage the Discord server using the provided tools.
 
@@ -229,6 +236,7 @@ def get_groq_client() -> AsyncOpenAI:
 # actual try-order comes from runtime_state.order(), which defaults to
 # DEFAULT_CHAIN_ORDER but can be reshuffled via /ai-set-provider.
 _PROVIDER_DEFAULTS: dict[str, tuple[str, Any]] = {
+    "gemini_flash_lite": (config.ai_model_gemini, get_openai_client),
     "primary_cloudflare": (config.cloudflare_ai_model, get_cloudflare_client),
     "gemma_a6b": (config.ai_model_a6b, get_openai_client),
     "gemma_31b": (config.ai_model, get_openai_client),
@@ -239,7 +247,7 @@ _PROVIDER_DEFAULTS: dict[str, tuple[str, Any]] = {
 def _build_fallback_chain() -> list[tuple[str, str, Any]]:
     """
     Ordered fallback chain: (label, model, client_factory).
-    Default order: Cloudflare -> Gemma 4 A6B -> Gemma 4 31B -> OpenRouter -> Groq.
+    Default order: Gemini 3.1 Flash Lite -> Cloudflare -> Gemma 4 A6B -> Gemma 4 31B -> OpenRouter -> Groq.
     Respects any admin-set /ai-set-provider / /ai-set-model overrides.
     """
     chain = []
@@ -249,11 +257,70 @@ def _build_fallback_chain() -> list[tuple[str, str, Any]]:
         chain.append((label, model, client_factory))
     return chain
 
+# Documented escape hatch from Google for tool calls that did not come from a Gemini 3
+# response (e.g. history built by Cloudflare/Groq before we fell back to Gemini).
+# https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures (FAQ #1)
+DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+
+def _is_gemini3(model: str) -> bool:
+    """True for Gemini 3.x model ids, with or without a models/ or google/ prefix."""
+    m = model.lower()
+    for prefix in ("models/", "google/"):
+        if m.startswith(prefix):
+            m = m[len(prefix):]
+    return m.startswith("gemini-3")
+
+def _prepare_messages_for_model(messages: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    """
+    Returns a per-provider copy of the conversation (the shared list is never mutated,
+    because the same history is re-sent to the next provider if this one fails).
+
+    Gemini 3.x:
+      * Every assistant message with tool calls must carry the `thought_signature`
+        Gemini returned for its FIRST tool call (parallel calls only get one), sent back
+        as tool_calls[i].extra_content.google.thought_signature. Missing -> HTTP 400.
+        If a call has none (history came from another provider), inject Google's
+        documented dummy value so validation is skipped instead of failing.
+      * Tool-result messages get a `name` (the function name), which Gemini's
+        OpenAI layer wants for function_response.
+
+    Everything else (Cloudflare, Groq, OpenRouter, Gemma): strip `extra_content`, it's a
+    Google-only field and strict OpenAI-compatible servers may reject it.
+    """
+    gemini3 = _is_gemini3(model)
+    tool_names: dict[Any, str] = {}
+    prepared: list[dict[str, Any]] = []
+
+    for m in messages:
+        tool_calls = m.get("tool_calls")
+        if m.get("role") == "assistant" and tool_calls:
+            new_calls = []
+            for i, tc in enumerate(tool_calls):
+                tc = copy.deepcopy(tc)
+                tool_names[tc.get("id")] = (tc.get("function") or {}).get("name", "")
+                if gemini3:
+                    google = (tc.get("extra_content") or {}).get("google") or {}
+                    if i == 0 and not google.get("thought_signature"):
+                        logger.debug("thought_signature_dummy_injected", model=model, tool_call_id=tc.get("id"))
+                        tc["extra_content"] = {"google": {**google, "thought_signature": DUMMY_THOUGHT_SIGNATURE}}
+                else:
+                    tc.pop("extra_content", None)
+                new_calls.append(tc)
+            m = {**m, "tool_calls": new_calls}
+        elif gemini3 and m.get("role") == "tool" and not m.get("name"):
+            name = tool_names.get(m.get("tool_call_id"))
+            if name:
+                m = {**m, "name": name}
+        prepared.append(m)
+
+    return prepared
+
 async def request_ai_decision(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Any:
     """
     Send messages and available tool definitions to the LLM.
-    Tries, in order: Cloudflare Workers AI, then Google/Gemini, then OpenRouter,
-    then Groq as a last resort (kept last due to limited API credit there).
+    Tries, in order: Gemini 3.1 Flash Lite, then Cloudflare Workers AI, then the Gemma
+    tiers on Gemini, then OpenRouter, then Groq as a last resort (kept last due to
+    limited API credit there).
     Guaranteed to never exceed the configured RPM/TPM on the Google/Gemini leg
     via the internal rate limiter (the other providers aren't throttled by it,
     since they're separate providers/quotas).
@@ -278,8 +345,8 @@ async def request_ai_decision(messages: list[dict[str, Any]], tools: list[dict[s
 
     for label, model, client_factory in chain:
         try:
-            if label in ("gemma_a6b", "gemma_31b"):
-                # Both of these hit the Gemini API, so both count against the
+            if label in ("gemini_flash_lite", "gemma_a6b", "gemma_31b"):
+                # All of these hit the Gemini API, so they all count against the
                 # Gemini RPM/TPM budget
                 estimated_tokens = estimate_payload_tokens(full_messages, tools)
                 await rate_limiter.acquire(estimated_tokens=estimated_tokens)
@@ -299,8 +366,12 @@ async def request_ai_decision(messages: list[dict[str, Any]], tools: list[dict[s
 
             # Use with_raw_response so we can log the actual HTTP status code
             # alongside the parsed completion.
+            call_kwargs = {
+                **base_kwargs,
+                "messages": _prepare_messages_for_model(full_messages, model),
+            }
             raw_response = await client.chat.completions.with_raw_response.create(
-                model=model, **base_kwargs
+                model=model, **call_kwargs
             )
             status_code = raw_response.status_code
             response = raw_response.parse()

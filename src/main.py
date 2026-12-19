@@ -54,8 +54,8 @@ async def on_ready():
     logger.info("bot_online", user=str(bot.user), user_id=bot.user.id, guilds_count=len(bot.guilds))
     print(f"🤖 Bot logged in as {bot.user} (ID: {bot.user.id})")
     print(f"🌐 Serving in {len(bot.guilds)} server(s)")
-    print(f"🧠 AI Model: {config.ai_model}")
-    print(f"🔗 AI Endpoint: {config.ai_base_url}")
+    print(f"🧠 AI chain (first = tried first):\n{current_chain_status()}")
+    print(f"🔗 Gemini Endpoint: {config.ai_base_url}")
     print("Ready to receive natural language admin requests!")
 
 @bot.hybrid_command(name="admin", description="Give an AI admin instruction (e.g. 'create a channel', 'make #rules read-only')")
@@ -82,7 +82,7 @@ async def ai_set_provider(interaction: discord.Interaction, provider: app_comman
 
 @bot.tree.command(name="ai-set-model", description="[Admin] Override the model string used for a specific AI provider")
 @app_commands.choices(provider=_PROVIDER_CHOICES)
-@app_commands.describe(model="Exact model string to use for this provider, e.g. gemma-4-31b-it")
+@app_commands.describe(model="Exact model string to use for this provider, e.g. gemini-3.1-flash-lite")
 async def ai_set_model(interaction: discord.Interaction, provider: app_commands.Choice[str], model: str):
     if not _is_admin(interaction):
         await interaction.response.send_message("❌ You need Administrator permission to use this.", ephemeral=True)
